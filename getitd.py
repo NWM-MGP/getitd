@@ -1805,7 +1805,9 @@ def get_unique_reads(reads):
         for sense in list_reads_sense:
             unique_reads.append(
                     Read(
-                        seq=seq,
+                        # np.unique yields numpy.str_, which PairwiseAligner
+                        # rejects as a 0-D array.
+                        seq=str(seq),
                         sense=sense,
                         bqs=None,
                         counts=len([this_read for this_read in list_reads if this_read.sense == sense]),

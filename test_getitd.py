@@ -192,6 +192,16 @@ def test_align_empty_read_returns_unaligned_read():
     assert aligned_read.al_score is None
 
 
+def test_unique_reads_can_be_aligned():
+    reads = [getitd.Read(seq=config["REF"][0:250], sense=1, index=i) for i in range(2)]
+
+    unique_reads = getitd.get_unique_reads(reads)
+
+    assert len(unique_reads) == 1
+    assert unique_reads[0].counts == 2
+    assert unique_reads[0].align(config).al_score is not None
+
+
 def test_empty_insert_is_not_similar_to_nonempty_insert():
     empty_insert = getitd.Insert("", 0, -1, 1)
     nonempty_insert = getitd.Insert("A", 0, 0, 1)
