@@ -9,6 +9,8 @@ getitd_args=(
     -min_read_copies 1                  # keep single-copy reads
     -require_indel_free_primers False   # allow trimmed primers
     -infer_sense_from_alignment True    # infer read strand
+    -library_type hybrid                # unanchored reads, padded reference
+    -max_trailing_bp 3                  # recover trailing ITD reads whose last bases match REF by chance
     -log_alignment_progress True        # per-read START/DONE records
     -filter_ins_vaf 0                   # VAF not yet trusted on hybrid capture
 )

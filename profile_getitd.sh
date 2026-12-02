@@ -103,6 +103,7 @@ if ! declare -p getitd_args > /dev/null 2>&1; then
         -min_read_copies 1
         -require_indel_free_primers False
         -infer_sense_from_alignment True
+        -library_type hybrid
         -log_alignment_progress True
     )
 fi
