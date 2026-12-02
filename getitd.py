@@ -672,9 +672,13 @@ class Insert(object):
         self.sense = sense
         return self
 
-    def set_coverage(self, iref_coverage):
+    def set_coverage(self, iref_coverage, config):
         """
         Set Insert's coverage based on supporting reads' sense.
+
+        For hybrid capture libraries, sense only reflects read orientation
+        relative to the reference and does not limit which reads could have
+        detected the insert, so coverage across all reads is used instead.
         """
         #print("iref_coverage: {}".format(iref_coverage))
         #print("start: {}".format(self.start))
@@ -684,7 +688,9 @@ class Insert(object):
         coverage_pos = self.start + 0.5
         if self.start < 0:
             coverage_pos = -0.5
-        if self.sense == {1}:
+        if config.get("LIBRARY_TYPE", "amplicon") == "hybrid":
+            self.coverage = iref_coverage["all_reads"][coverage_pos]
+        elif self.sense == {1}:
             self.coverage = iref_coverage["forward_reads"][coverage_pos]
         elif self.sense == {-1}:
             self.coverage = iref_coverage["reverse_reads"][coverage_pos]
@@ -703,7 +709,6 @@ class Insert(object):
         assert self.vaf >= 0 and self.vaf <= 100
         return self
 
-    #TODO: is this really so, that there cannot be 5' forward and 3' trailing inserts for forward and reverse reads, respectively? Couldn't primer bind twice to the same amplicon?
     def get_trailing(self, config):
         """
         Check whether Insert is trailing and set attributes Insert.trailing and
@@ -713,10 +718,17 @@ class Insert(object):
         by the read or not. Trailing reads are not required to be in-frame and also do not have
         to be adjacent to a matching WT tandem to be considered ITDs.
 
-        Note: Because primers guarantee that amplicons start and end with WT reference bases,
-        forward reads cannot have 5' and reverse reads cannot have 3' trailing insertions
-        (even if insertions begin or end at the 5' / 3' end, they will always be fully covered
-         by the read)
+        Which read ends are checked depends on config["LIBRARY_TYPE"]:
+
+        - "amplicon": Because primers guarantee that amplicons start and end with WT reference
+          bases, forward reads cannot have 5' and reverse reads cannot have 3' trailing insertions
+          (even if insertions begin or end at the 5' / 3' end, they will always be fully covered
+          by the read). Only the 3' end of forward and the 5' end of reverse reads is checked.
+        - "hybrid": Fragment ends are random, so any read can start or end within an insertion.
+          Both ends are checked regardless of sense. An insertion qualifying at both ends has no
+          WT anchor in the read and is not considered trailing. Read sequence running past the
+          ends of REF also appears as trailing insertions here; these are removed afterwards by
+          filter_inserts_outside_target.
 
         Note also: Because the alignment calculates a gap-open cost when changing from gaps in the
         reference sequence directly to gaps in the sample sequence (or vice versa), the aligner
@@ -760,99 +772,124 @@ class Insert(object):
         Args:
             self (Insert) to process.
 
-            config (dict) with config["MAX_TRAILING_BP"] set for cutoff.
+            config (dict) with config["MAX_TRAILING_BP"] set for cutoff and
+                optionally config["LIBRARY_TYPE"] ("amplicon" (default) or "hybrid").
 
         Returns:
             self (Insert) with self.trailing (bool) and self.trailing_end ({0,3,5}) set.
         """
         readn = np.array(list(self.reads[0].al_seq))
+        hybrid = config.get("LIBRARY_TYPE", "amplicon") == "hybrid"
 
-        if self.sense == {1}:
-            three_prime_of_ins = readn[self.end+1:]
-            number_of_aligned_trailing_bp = len(three_prime_of_ins) - sum(three_prime_of_ins == "-")
+        candidates = {}
+        # The number of trailing base pairs is the number of called bases after the gap
+        # for sense reads or the number of called bases before the gap for antisense reads.
+        # For hybrid capture, the trail can be at the beginning or end of both sense and antisense reads
+        if hybrid or self.sense == {1}:
+            n_trailing_bp = np.count_nonzero(readn[self.end + 1:] != '-')
+            if n_trailing_bp <= config["MAX_TRAILING_BP"]:
+                candidates[3] = n_trailing_bp
+        if hybrid or self.sense == {-1}:
+            n_trailing_bp = np.count_nonzero(readn[:self.start] != '-')
+            if n_trailing_bp <= config["MAX_TRAILING_BP"]:
+                candidates[5] = n_trailing_bp
 
-            if number_of_aligned_trailing_bp <= config["MAX_TRAILING_BP"]:
-                self.trailing = True
-                self.trailing_end = 3
+        # There should essentially always only be one candidate, MAX_TRAILING_BP would have to be set
+        # egregiously high and the minimum alignment score would have to be very low
+        if len(candidates) == 1:
+            # There's only one end that is a candidate
+            trailing_end, n_trailing_bp = candidates.popitem()
+            return self._make_trailing(trailing_end, n_trailing_bp, config)
 
-                # fix nearly-trailing insert alignments to make them actually trailing
-                if number_of_aligned_trailing_bp > 0:
-                    # fix supporting read
-                    # -> there is only one read because this is done before merging!
-                    # --> fix read first to use self.end before changing it!
-                    assert len(self.reads) == 1
-                    self.reads[0].al_score = self.reads[0].al_score - config["COST_MATCH"] * number_of_aligned_trailing_bp
-
-                    prev_len = len(self.reads[0].al_seq)
-                    self.reads[0].al_seq = self.reads[0].al_seq[: self.end + number_of_aligned_trailing_bp +1]  + '-' * number_of_aligned_trailing_bp + self.reads[0].al_seq[self.end + number_of_aligned_trailing_bp +1 :]
-                    assert prev_len + number_of_aligned_trailing_bp == len(self.reads[0].al_seq)
-
-                    prev_len = len(self.reads[0].al_ref)
-                    self.reads[0].al_ref = self.reads[0].al_ref[: self.end] + '-' * number_of_aligned_trailing_bp + self.reads[0].al_ref[self.end :]
-                    assert prev_len + number_of_aligned_trailing_bp == len(self.reads[0].al_ref)
-                    if self.reads[0].al_file is not None:
-                        self.reads[0].print_alignment(config)
-
-                    # fix insert
-                    self.seq = self.seq + ''.join(three_prime_of_ins[:number_of_aligned_trailing_bp])
-                    assert len(three_prime_of_ins[:number_of_aligned_trailing_bp]) == number_of_aligned_trailing_bp
-                    self.end = self.end + number_of_aligned_trailing_bp
-                    self.length = self.length + number_of_aligned_trailing_bp
-                    assert self.end - self.start +1 == self.length
-                    assert self.length == len(self.seq)
-
-                return self
-
-
-        if self.sense == {-1}:
-            five_prime_of_ins = readn[0:self.start]
-            number_of_aligned_trailing_bp = len(five_prime_of_ins) - sum(five_prime_of_ins == "-")
-
-            if number_of_aligned_trailing_bp <= config["MAX_TRAILING_BP"]:
-                self.trailing = True
-                self.trailing_end = 5
-
-                # fix nearly-trailing insert alignments to make them actually trailing
-                if number_of_aligned_trailing_bp > 0:
-                    # fix supporting read
-                    # -> there is only one read because this is done before merging!
-                    # --> fix read first to use self.end before changing it!
-                    assert len(self.reads) == 1
-                    self.reads[0].al_score = self.reads[0].al_score - config["COST_MATCH"] * number_of_aligned_trailing_bp
-
-                    prev_len = len(self.reads[0].al_seq)
-                    self.reads[0].al_seq = self.reads[0].al_seq[: self.start - number_of_aligned_trailing_bp]  + '-' * number_of_aligned_trailing_bp + self.reads[0].al_seq[self.start - number_of_aligned_trailing_bp :]
-                    assert prev_len + number_of_aligned_trailing_bp == len(self.reads[0].al_seq)
-
-                    prev_len = len(self.reads[0].al_ref)
-                    self.reads[0].al_ref = self.reads[0].al_ref[: self.start] + '-' * number_of_aligned_trailing_bp + self.reads[0].al_ref[self.start :]
-                    assert prev_len + number_of_aligned_trailing_bp == len(self.reads[0].al_ref)
-                    if self.reads[0].al_file is not None:
-                        self.reads[0].print_alignment(config)
-
-#                    # fix insert
-                    self.seq = ''.join(five_prime_of_ins[-number_of_aligned_trailing_bp :]) + self.seq
-                    assert len(five_prime_of_ins[-number_of_aligned_trailing_bp :]) == number_of_aligned_trailing_bp
-
-                    # start does not actually change from
-#                    1 -------------------------------------TTTTTCTCTGAAT     13
-#                                                                    ||||
-#                   51 CAGATAATGAGTACTTCTACGTTGATTTCAGAGAATAT--------GAAT     92
-#
-#                   to:
-#                    1 --------------------------------------TTTTTCTCTGAA     12
-#                                                                     |||
-#                   51 CAGATAATGAGTACTTCTACGTTGATTTCAGAGAATAT---------GAA     91
-
-                    self.end = self.end + number_of_aligned_trailing_bp
-                    self.length = self.length + number_of_aligned_trailing_bp
-                    assert self.end - self.start +1 == self.length
-                    assert self.length == len(self.seq)
-
-                return self
-
+        if len(candidates) == 2:
+            print("----")
+            print("Insert qualified as trailing at both read ends and was therefore not considered trailing: {}".format(vars(self.reads[0])))
+            print("----")
         self.trailing = False
         self.trailing_end = 0
+        return self
+
+    def _make_trailing(self, trailing_end, n_trailing_bp, config):
+        """
+        Mark Insert as trailing at trailing_end (3 or 5).
+
+        If n_trailing_bp > 0, the n_trailing_bp read bases between the insertion
+        and the read end were aligned to the reference by chance (see get_trailing).
+        Move them into the insertion so that it actually reaches the read end.
+        Insert.start does not change; Insert.end and Insert.length grow by n_trailing_bp.
+
+        Examples below show the read on top and the reference below. The insertion
+        becomes trailing by absorbing the bases matched by chance at the read end.
+
+        3' example with n_trailing_bp = 2 (the read's last 2 bp "GA" match the reference
+        by chance; insertion "TTT" -> "TTTGA"):
+
+            read  CATTTGA--          ->   read  CATTTGA----
+                  ||   ||                       ||
+            ref   CA---GACT                ref  CA-----GACT
+
+        5' example with n_trailing_bp = 1 (the read's first base "T" matches the reference
+        by chance; insertion "TCT" -> "TTCT"):
+
+            read  --TTCTGAC          ->   read  ---TTCTGAC
+                    |   |||                            |||
+            ref   CAT---GAC                ref  CAT----GAC
+
+        Must be called before inserts are merged, i.e. with exactly one supporting read.
+
+        Args:
+            trailing_end (int): 3 or 5.
+            n_trailing_bp (int): Number of read bases between insertion and read end.
+            config (dict): Contains alignment costs and output settings.
+
+        Returns:
+            self (Insert) with self.trailing and self.trailing_end set.
+        """
+        assert trailing_end in (3, 5), "trailing_end must be 3 or 5, got {}".format(trailing_end)
+        self.trailing = True
+        self.trailing_end = trailing_end
+        if n_trailing_bp == 0:
+            return self
+
+        assert len(self.reads) == 1, (
+            "trailing inserts must be fixed before merging, but insert {} has {} supporting reads".format(
+                self.seq, len(self.reads)))
+        read = self.reads[0]
+        readn = np.array(list(read.al_seq))
+        n = n_trailing_bp
+
+        # Determine the sequence of bases absorbed from the read and the positions to cut the read and reference.
+        if trailing_end == 3:
+            absorbed = ''.join(readn[self.end + 1:][:n])
+            seq_cut = self.end + n + 1
+            ref_cut = self.end
+        else:
+            absorbed = ''.join(readn[:self.start][-n:])
+            seq_cut = self.start - n
+            ref_cut = self.start
+
+        # fix read first, while self.start / self.end are unchanged
+        # Adjust the read's alignment score to account for the absorbed trailing bases.
+        read.al_score = read.al_score - config["COST_MATCH"] * n
+
+        # Make the modification to the alignment and reference sequence
+        prev_len = len(read.al_seq)
+        read.al_seq = read.al_seq[:seq_cut] + '-' * n + read.al_seq[seq_cut:]
+        assert prev_len + n == len(read.al_seq)
+
+        prev_len = len(read.al_ref)
+        read.al_ref = read.al_ref[:ref_cut] + '-' * n + read.al_ref[ref_cut:]
+        assert prev_len + n == len(read.al_ref)
+        if read.al_file is not None:
+            read.print_alignment(config)
+
+        # fix insert sequence
+        self.seq = self.seq + absorbed if trailing_end == 3 else absorbed + self.seq
+        self.end = self.end + n
+        self.length = self.length + n
+        assert self.end - self.start + 1 == self.length and self.length == len(self.seq), (
+            "inconsistent {}' trailing insert after absorbing {} bp: seq={} start={} end={} length={}; read al_seq={}".format(
+                trailing_end, n, self.seq, self.start, self.end, self.length, read.al_seq))
         return self
 
     def get_itd(self, config):
@@ -1285,12 +1322,14 @@ class InsertCollection(object):
         self.rep = self.rep.calc_vaf()
         return self
 
-    def merge(self, insert, iref_coverage):
+    def merge(self, insert, iref_coverage, config):
         """
         Merge two InsertCollections.
 
         Args:
             insert: InsertCollection to merge with.
+            iref_coverage (dict): Coverage at inter-reference coordinates.
+            config (dict): Dict containing analysis parameters.
 
         Returns:
             Merged InsertCollection.
@@ -1298,7 +1337,7 @@ class InsertCollection(object):
         self.inserts = self.inserts + insert.inserts
         if self.rep.sense != insert.rep.sense:
             new_sense = self.rep.sense.union(insert.rep.sense)
-            self.inserts = [insert.set_specific_sense(new_sense).set_coverage(iref_coverage) for insert in self.inserts]
+            self.inserts = [insert.set_specific_sense(new_sense).set_coverage(iref_coverage, config) for insert in self.inserts]
         self = self.set_representative()
         return self
 
@@ -1636,6 +1675,46 @@ def get_domains(anno):
             start = end = row["amplicon_bp"]
     return domains
 
+def get_target_window(anno):
+    """
+    Get the reference coordinates spanned by the target exons, FLT3 exons 14 and 15.
+    Intron 14 between them is included; padding outside them (e.g. for hybrid
+    capture references) is not.
+
+    Args:
+        anno (pd.DataFrame): Annotation with columns "region" (e.g. "exon14_JMD_zipperMotif")
+                and "amplicon_bp" (1-based reference coordinate).
+
+    Returns:
+        Tuple (first, last) of 0-based reference coordinates of the first
+        exon 14 and the last exon 15 base.
+    """
+    in_target = anno["region"].str.match(r"exon1[45](_|$)")
+    if not in_target.any():
+        raise ValueError("Annotation does not contain any exon14 or exon15 regions")
+    target_bp = anno.loc[in_target, "amplicon_bp"]
+    return target_bp.min() - 1, target_bp.max() - 1
+
+def filter_inserts_outside_target(inserts, config):
+    """
+    Remove inserts whose insertion site lies outside the target window
+    config["TARGET_WINDOW"] (see get_target_window).
+
+    For hybrid capture, this removes insertions within the reference padding,
+    including read sequence that extends beyond either end of the reference and is
+    therefore aligned as a trailing insertion.
+
+    Args:
+        inserts ([Insert]): Inserts collected from reads, where Insert.start
+                is the 0-based WT base preceding the insertion.
+        config (dict): Dict containing config["TARGET_WINDOW"].
+
+    Returns:
+        List of inserts within the target window.
+    """
+    first, last = config["TARGET_WINDOW"]
+    return [insert for insert in inserts if first - 1 <= insert.start <= last]
+
 def integral_insert_realignment(insert_alignment, insert_length):
     """
     Check whether insert realigned without gaps to the reference.
@@ -1716,7 +1795,7 @@ def merge(inserts, condition, iref_coverage, config):
             was_merged = False
             for minsert_collection in merged[::-1]:
                 if minsert_collection.should_merge(insert_collection, condition, config):
-                    minsert_collection = minsert_collection.merge(insert_collection, iref_coverage)
+                    minsert_collection = minsert_collection.merge(insert_collection, iref_coverage, config)
                     was_merged = True
                     still_need_to_merge = True
                     break
@@ -1896,6 +1975,7 @@ def parse_config_from_cmdline(config):
     parser.add_argument("-plot_coverage", help="If True, plot read coverage across the reference to 'coverage.png' in the respective output folder (default False)", default=False, type=str_to_bool)
     parser.add_argument("-technology", help="Sequencing technology used, options are '454' or 'Illumina' (default). '454' sets -infer_sense_from_alignment to True and -min_read_copies to 1, regardless of the respective command line options used; 'Illumina' will instead use these command line options or their respective defaults.", default="Illumina", type=str, choices=['Illumina', '454'])
     parser.add_argument("-infer_sense_from_alignment", help="If True, infer each read's sense by aligning it as a forward and reverse read and keeping the better alignment (default False).", default=False, type=str_to_bool)
+    parser.add_argument("-library_type", help="Library preparation used, options are 'amplicon' (default) or 'hybrid' (hybrid capture). 'hybrid' allows trailing insertions at either end of any read, calculates coverage and VAF from all reads regardless of sense and removes insertions outside FLT3 exons 14-15 (requires -anno).", default="amplicon", type=str, choices=['amplicon', 'hybrid'])
     parser.add_argument(
         "-log_alignment_progress",
         help="If True, append per-read alignment start/completion events to alignment-progress.tsv (default False).",
@@ -1931,6 +2011,7 @@ def parse_config_from_cmdline(config):
         config["INFER_SENSE_FROM_ALIGNMENT"] = True
     else:
         config["INFER_SENSE_FROM_ALIGNMENT"] = cmd_args.infer_sense_from_alignment
+    config["LIBRARY_TYPE"] = cmd_args.library_type
     config["PLOT"] = cmd_args.plot_coverage
     config["LOG_ALIGNMENT_PROGRESS"] = int(cmd_args.log_alignment_progress)
 
@@ -2166,6 +2247,9 @@ def main(config):
 
     config["ANNO"] = read_annotation(config["ANNO_FILE"])
     config["DOMAINS"] = get_domains(config["ANNO"])
+    config["LIBRARY_TYPE"] = config.get("LIBRARY_TYPE", "amplicon")
+    if config["LIBRARY_TYPE"] == "hybrid":
+        config["TARGET_WINDOW"] = get_target_window(config["ANNO"])
     config["REF"] = read_reference(config["REF_FILE"]).upper()
     config["COST_ALIGNED"] = {(c1, c2): get_alignment_score(c1, c2, config) for c1, c2 in itertools.product(["A","T","G","C","Z","N"], repeat=2)}
 
@@ -2317,6 +2401,11 @@ def main(config):
     save_stats("{}/{} insertions were part of adapters and filtered".format(total_inserts - len(inserts), total_inserts), config["STATS_FILE"])
     print("Filtering inserts for adapter sequences took {} s".format(round(timeit.default_timer() - start_time, 2)))
 
+    if config["LIBRARY_TYPE"] == "hybrid":
+        total_inserts = len(inserts)
+        inserts = filter_inserts_outside_target(inserts, config)
+        save_stats("{}/{} insertions were outside the target exons and filtered".format(total_inserts - len(inserts), total_inserts), config["STATS_FILE"])
+
     # add coverage to inserts
     start_time = timeit.default_timer()
     for insert in inserts:
@@ -2325,7 +2414,7 @@ def main(config):
         # --> negative start (-> 5' trailing_end) will result in
         #     coverage = ref_coverage[-X] which will silently report incorrect coverage!!
         insert = insert.set_sense()
-        insert = insert.set_coverage(iref_coverage)
+        insert = insert.set_coverage(iref_coverage, config)
         insert = insert.calc_vaf()
     print("Annotating coverage took {} s".format(round(timeit.default_timer() - start_time, 2)))
 
