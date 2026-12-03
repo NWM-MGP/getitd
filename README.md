@@ -133,19 +133,30 @@ The launcher uses the bundled reference and annotation by default. Pass
 
 ## Profiling
 
-The repository-specific profiling script selects one of its two FLT3-filtered
-datasets and writes results under `test/output/profiles/`:
+The repository-specific profiling script runs getITD on local data and writes
+results under `test/output/profiles/`:
 
 ```bash
 ./profile_getitd.sh --dataset full_size_flt3_filtered --mode baseline --run-name full-size-baseline
 ```
 
-Use `1pct_flt3_filtered` for the downsampled dataset. The default mode is
-`scalene`; `baseline` runs without Scalene instrumentation. Before running the
-script, copy `profile_getitd.local.conf.example` to
-`profile_getitd.local.conf` and set the input filenames, annotation path, and
-sample ID in that local configuration. The config file is ignored by Git. The
-script uses the local `.venv-profile` environment.
+The default mode is `scalene`; `baseline` runs without Scalene instrumentation.
+Before running the script, copy one of the example configurations to
+`profile_getitd.local.conf` and edit it:
+
+- `profile_getitd.hybrid.conf.example` for hybrid capture data. Set the FASTQ
+  directory (`dataset_dir`), input filenames, annotation and reference paths,
+  and sample ID. If `dataset_dir` is removed, FASTQ files are read from
+  `test/data/<--dataset>`, e.g. `1pct_flt3_filtered` or `full_size_flt3_filtered`.
+- `profile_getitd.amplicon.conf.example` for amplicon data. It is set up for the
+  README example reads in `test/` and needs no `--dataset`.
+
+To keep several configurations, name them e.g. `profile_getitd.hybrid.local.conf`
+and select one with `PROFILE_CONFIG=profile_getitd.hybrid.local.conf ./profile_getitd.sh ...`.
+When a configuration sets `dataset_dir`, `--dataset` is optional and only names
+the run; the configuration can use `$repo_dir` (the repository root) and
+`$dataset` (the `--dataset` value) in its paths. Local configurations are ignored
+by Git. The script uses the local `.venv-profile` environment.
 
 ## getITD core program
 ### Input

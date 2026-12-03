@@ -228,8 +228,6 @@ def test_align_wt_R1_with_5prime_insert():
 
 
 
-
-
 def test_alignment_progress_option_defaults_off_and_can_be_enabled():
     with patch("sys.argv", ["getitd.py", "sample", "reads.fastq"]):
         default_config = getitd.parse_config_from_cmdline({})
@@ -1238,6 +1236,7 @@ def test_1610_264_198bp_04_nonTrailingThoughShouldBeTrailingITD():
     assert itd.insertion_site_protein_as in ["614", "615"]
 
 
+# Returns a config with the indicated overrides applied.
 def hybrid_config(**overrides):
     test_config = dict(config)
     test_config["LIBRARY_TYPE"] = "hybrid"
@@ -1246,7 +1245,21 @@ def hybrid_config(**overrides):
 
 
 def test_hybrid_forward_read_starting_within_itd_is_5prime_trailing():
-    # read starts within an ITD duplicating REF[70:140]: 50 bp (not in-frame) of the insert, then WT
+    """
+    A forward read that starts inside an ITD has a 5' trailing insert in hybrid mode only.
+
+    Models an ITD duplicating REF[70:140] (70 bp). The read starts 20 bp into the first
+    copy, so it contains the last 50 bp of the insert (not in-frame), crosses the
+    duplication junction and continues as WT from REF[70]. No read bases are aligned
+    5' of the insertion.
+
+    Expected:
+    - amplicon: no inserts. Forward amplicon reads start at the primer, so only their
+      3' end is checked; the 5' insertion is not trailing and is dropped as not in-frame.
+      This is the intended amplicon behavior: such a read would be an artifact.
+    - hybrid: one 5' trailing insert whose sequence is exactly the sequenced 50 bp,
+      because fragment ends are random and both read ends are checked.
+    """
     ref = config["REF"]
     partial = ref[90:140]
     seq = partial + ref[70:270]
@@ -1264,7 +1277,19 @@ def test_hybrid_forward_read_starting_within_itd_is_5prime_trailing():
 
 
 def test_hybrid_reverse_read_ending_within_itd_is_3prime_trailing():
-    # read ends within an ITD duplicating REF[60:120]: WT, then 40 bp (not in-frame) of the insert
+    """
+    A reverse read that ends inside an ITD has a 3' trailing insert in hybrid mode only.
+
+    Mirror image of the forward-read test above. Models an ITD duplicating REF[60:120]
+    (60 bp). The read is WT up to REF[120], crosses the duplication junction and ends
+    40 bp (not in-frame) into the second copy. No read bases are aligned 3' of the insertion.
+
+    Expected:
+    - amplicon: no inserts. Reverse amplicon reads start at the reverse primer, so only
+      their 5' end (in reference orientation) is checked; the 3' insertion is not
+      trailing and is dropped as not in-frame.
+    - hybrid: one 3' trailing insert whose sequence is exactly the sequenced 40 bp.
+    """
     ref = config["REF"]
     partial = ref[60:100]
     seq = ref[:120] + partial
@@ -1295,6 +1320,22 @@ READ_ENDING_WITHIN_ITD = config["REF"][:120] + config["REF"][60:100]
 ])
 def test_fix_trailing_length_recovers_full_itd_length(
         seq, sense, library_type, trailing_end, sequenced_length, itd_length):
+    """
+    The full ITD length is recovered from reads that sequence only part of the insert.
+
+    Runs a read through align -> get_inserts -> get_itd -> fix_trailing_length. The
+    sequenced part of the insert is shorter than the ITD; fix_trailing_length estimates
+    the unsequenced part from the distance (offset) between the insertion point and
+    where the sequenced part matches the reference, assuming a tandem duplication:
+    5' trailing: length + offset - 1; 3' trailing: offset + 1.
+
+    The hybrid cases cover the read/end combinations that only hybrid mode produces
+    (5' trailing on forward reads, 3' trailing on reverse reads); the amplicon cases
+    cover the combinations amplicon mode already supported. Same calculation for both.
+
+    Expected: the insert is trailing at the given end with the sequenced length, and
+    the recovered length equals the true ITD length (70 or 60 bp).
+    """
     test_config = dict(config, LIBRARY_TYPE=library_type)
     read = getitd.Read(seq=seq, sense=sense).align(test_config).get_ref_span()
     inserts = read.get_inserts(test_config)
@@ -1308,6 +1349,17 @@ def test_fix_trailing_length_recovers_full_itd_length(
 
 
 def test_hybrid_insert_trailing_at_both_read_ends_is_not_trailing():
+    """
+    An insert that qualifies as trailing at both read ends is not considered trailing.
+
+    Hand-made alignment: the read consists only of the insertion, with no bases aligned
+    to the reference on either side. Hybrid mode checks both ends and both qualify, so
+    the insert has no WT anchor in the read and it is unclear which end is truncated.
+    In practice such reads fail the alignment score filter; this guards the rule itself.
+
+    Expected: trailing is False and trailing_end is 0, instead of picking the end that
+    happens to be checked first.
+    """
     read = getitd.Read(seq="GGGGGGGG", sense=1, al_seq="----GGGGGGGG----", al_ref="AAAA--------CCCC")
     insert = getitd.Insert(seq="GGGGGGGG", start=4, end=11, counts=1, reads=[read])
     insert = insert.get_trailing(hybrid_config())
@@ -1316,6 +1368,19 @@ def test_hybrid_insert_trailing_at_both_read_ends_is_not_trailing():
 
 
 def test_hybrid_forward_read_nearly_5prime_trailing_insert_is_extended():
+    """
+    The MAX_TRAILING_BP fix-up works at the 5' end of a forward read in hybrid mode.
+
+    Hand-made alignment: the read starts with 2 bases ("AA") that match the reference by
+    chance, followed by the insertion "TTT" and WT "CCC". With MAX_TRAILING_BP = 2 the
+    insert counts as 5' trailing, and the 2 chance-matched bases are moved into it so
+    that it actually starts at the read's first base. Only the 5' end qualifies; the 3'
+    end has 3 aligned bases.
+
+    Expected: the insert becomes "AATTT" with an unchanged start and end/length grown
+    by 2; the read alignment gains 2 gaps on each row so that "AA" is aligned to gaps;
+    the alignment score drops by the 2 removed matches.
+    """
     read = getitd.Read(seq="AATTTCCC", sense=1, al_score=0, al_seq="--AATTTCCC", al_ref="AAAA---CCC")
     insert = getitd.Insert(seq="TTT", start=4, end=6, counts=1, reads=[read])
     insert = insert.get_trailing(hybrid_config(MAX_TRAILING_BP=2))
@@ -1328,6 +1393,17 @@ def test_hybrid_forward_read_nearly_5prime_trailing_insert_is_extended():
 
 
 def test_hybrid_set_coverage_uses_all_reads_regardless_of_sense():
+    """
+    Hybrid mode uses coverage from all reads as the VAF denominator.
+
+    In amplicon mode, an insert supported only by forward reads uses forward-read
+    coverage, because only forward reads could have detected it. In hybrid mode, sense
+    only reflects which strand aligned better, and reads of either orientation can
+    detect the insert, so strand-specific coverage would inflate the VAF.
+
+    Expected: for the same insert supported by a forward read, amplicon mode uses the
+    forward-read coverage (25) and hybrid mode the all-reads coverage (40).
+    """
     read = getitd.Read(seq="A", sense=1)
     insert = getitd.Insert(seq="AAAAAA", start=10, end=15, counts=1, reads=[read])
     iref_coverage = {"all_reads": {10.5: 40}, "forward_reads": {10.5: 25}, "reverse_reads": {10.5: 15}}
@@ -1336,6 +1412,20 @@ def test_hybrid_set_coverage_uses_all_reads_regardless_of_sense():
 
 
 def test_filter_inserts_outside_target_exons_14_15():
+    """
+    Hybrid mode keeps only inserts within FLT3 exons 14-15, including intron 14.
+
+    Hybrid references are padded with intronic (and, at the 5' end, exon 13) sequence.
+    Reads running past either end of the reference show up as insertions at its edges
+    (start -1 or len(REF) - 1), and other padding insertions are off-target. The small
+    annotation has exon13, intron13, exon14 (two labels), intron14, exon15 and intron15,
+    so the target window is the first exon14 to the last exon15 base, 0-based (4, 9).
+
+    Expected: inserts whose insertion site touches the window are kept: start 3 (insertion
+    right before the first exon 14 base), 4, 6 (intron 14) and 9 (after the last exon 15
+    base). Inserts in exon 13 / intron 13 / intron 15 padding and at the reference edges
+    (-1, 2, 10, last base) are removed.
+    """
     regions = (["exon13"] * 2 + ["intron13"] * 2 + ["exon14", "exon14_JMD"]
                + ["intron14"] * 2 + ["exon15_TKD1"] * 2 + ["intron15"] * 2)
     anno = getitd.pd.DataFrame({"amplicon_bp": range(1, len(regions) + 1), "region": regions})
