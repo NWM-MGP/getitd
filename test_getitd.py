@@ -1,4 +1,5 @@
 import getitd
+import pytest
 import random
 import itertools
 import os
@@ -1235,3 +1236,113 @@ def test_1610_264_198bp_04_nonTrailingThoughShouldBeTrailingITD():
     itd.annotate("insertion_site", "protein_as", config)
     assert abs(itd.length - 198) <= 1
     assert itd.insertion_site_protein_as in ["614", "615"]
+
+
+def hybrid_config(**overrides):
+    test_config = dict(config)
+    test_config["LIBRARY_TYPE"] = "hybrid"
+    test_config.update(overrides)
+    return test_config
+
+
+def test_hybrid_forward_read_starting_within_itd_is_5prime_trailing():
+    # read starts within an ITD duplicating REF[70:140]: 50 bp (not in-frame) of the insert, then WT
+    ref = config["REF"]
+    partial = ref[90:140]
+    seq = partial + ref[70:270]
+
+    amplicon_read = getitd.Read(seq=seq).align(config).get_ref_span()
+    assert amplicon_read.sense == 1
+    assert amplicon_read.get_inserts(config) == []
+
+    hybrid_read = getitd.Read(seq=seq).align(hybrid_config()).get_ref_span()
+    inserts = hybrid_read.get_inserts(hybrid_config())
+    assert len(inserts) == 1
+    assert inserts[0].trailing
+    assert inserts[0].trailing_end == 5
+    assert inserts[0].seq == partial
+
+
+def test_hybrid_reverse_read_ending_within_itd_is_3prime_trailing():
+    # read ends within an ITD duplicating REF[60:120]: WT, then 40 bp (not in-frame) of the insert
+    ref = config["REF"]
+    partial = ref[60:100]
+    seq = ref[:120] + partial
+
+    amplicon_read = getitd.Read(seq=seq, sense=-1).align(config).get_ref_span()
+    assert amplicon_read.get_inserts(config) == []
+
+    hybrid_read = getitd.Read(seq=seq, sense=-1).align(hybrid_config()).get_ref_span()
+    inserts = hybrid_read.get_inserts(hybrid_config())
+    assert len(inserts) == 1
+    assert inserts[0].trailing
+    assert inserts[0].trailing_end == 3
+    assert inserts[0].seq == partial
+
+
+# Same reads as the two tests above: 50 bp sequenced of a 70 bp ITD duplicating REF[70:140]
+# (read starts within the ITD), and 40 bp sequenced of a 60 bp ITD duplicating REF[60:120]
+# (read ends within the ITD).
+READ_STARTING_WITHIN_ITD = config["REF"][90:140] + config["REF"][70:270]
+READ_ENDING_WITHIN_ITD = config["REF"][:120] + config["REF"][60:100]
+
+
+@pytest.mark.parametrize("seq, sense, library_type, trailing_end, sequenced_length, itd_length", [
+    (READ_STARTING_WITHIN_ITD, 1, "hybrid", 5, 50, 70),
+    (READ_ENDING_WITHIN_ITD, -1, "hybrid", 3, 40, 60),
+    (READ_STARTING_WITHIN_ITD, -1, "amplicon", 5, 50, 70),
+    (READ_ENDING_WITHIN_ITD, 1, "amplicon", 3, 40, 60),
+])
+def test_fix_trailing_length_recovers_full_itd_length(
+        seq, sense, library_type, trailing_end, sequenced_length, itd_length):
+    test_config = dict(config, LIBRARY_TYPE=library_type)
+    read = getitd.Read(seq=seq, sense=sense).align(test_config).get_ref_span()
+    inserts = read.get_inserts(test_config)
+    assert len(inserts) == 1
+    assert inserts[0].trailing_end == trailing_end
+    assert inserts[0].length == sequenced_length
+
+    itd = inserts[0].get_itd(test_config)
+    assert itd is not None
+    assert itd.fix_trailing_length().length == itd_length
+
+
+def test_hybrid_insert_trailing_at_both_read_ends_is_not_trailing():
+    read = getitd.Read(seq="GGGGGGGG", sense=1, al_seq="----GGGGGGGG----", al_ref="AAAA--------CCCC")
+    insert = getitd.Insert(seq="GGGGGGGG", start=4, end=11, counts=1, reads=[read])
+    insert = insert.get_trailing(hybrid_config())
+    assert not insert.trailing
+    assert insert.trailing_end == 0
+
+
+def test_hybrid_forward_read_nearly_5prime_trailing_insert_is_extended():
+    read = getitd.Read(seq="AATTTCCC", sense=1, al_score=0, al_seq="--AATTTCCC", al_ref="AAAA---CCC")
+    insert = getitd.Insert(seq="TTT", start=4, end=6, counts=1, reads=[read])
+    insert = insert.get_trailing(hybrid_config(MAX_TRAILING_BP=2))
+    assert insert.trailing
+    assert insert.trailing_end == 5
+    assert (insert.seq, insert.start, insert.end, insert.length) == ("AATTT", 4, 8, 5)
+    assert read.al_seq == "----AATTTCCC"
+    assert read.al_ref == "AAAA-----CCC"
+    assert read.al_score == -2 * config["COST_MATCH"]
+
+
+def test_hybrid_set_coverage_uses_all_reads_regardless_of_sense():
+    read = getitd.Read(seq="A", sense=1)
+    insert = getitd.Insert(seq="AAAAAA", start=10, end=15, counts=1, reads=[read])
+    iref_coverage = {"all_reads": {10.5: 40}, "forward_reads": {10.5: 25}, "reverse_reads": {10.5: 15}}
+    assert insert.set_coverage(iref_coverage, config).coverage == 25
+    assert insert.set_coverage(iref_coverage, hybrid_config()).coverage == 40
+
+
+def test_filter_inserts_outside_target_exons_14_15():
+    regions = (["exon13"] * 2 + ["intron13"] * 2 + ["exon14", "exon14_JMD"]
+               + ["intron14"] * 2 + ["exon15_TKD1"] * 2 + ["intron15"] * 2)
+    anno = getitd.pd.DataFrame({"amplicon_bp": range(1, len(regions) + 1), "region": regions})
+    first, last = getitd.get_target_window(anno)
+    assert (first, last) == (4, 9)
+
+    starts = [-1, 2, 3, 4, 6, 9, 10, len(regions) - 1]
+    inserts = [getitd.Insert(seq="AAAAAA", start=start, end=start + 5, counts=1) for start in starts]
+    kept = getitd.filter_inserts_outside_target(inserts, {"TARGET_WINDOW": (first, last)})
+    assert [insert.start for insert in kept] == [3, 4, 6, 9]
