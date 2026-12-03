@@ -1,3 +1,7 @@
+# Profiler config for hybrid capture libraries.
+# Copy to profile_getitd.local.conf (or point PROFILE_CONFIG at your copy) and edit.
+# Directory containing the FASTQ files. If omitted, test/data/<--dataset> is used.
+dataset_dir="/path/to/fastq_dir"
 forward_filename="sample_R1.fastq.gz"
 reverse_filename="sample_R2.fastq.gz"
 annotation="/path/to/annotation.tsv"

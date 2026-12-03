@@ -1,0 +1,15 @@
+# Profiler config for amplicon libraries, set up for the README example reads in test/.
+# Copy to profile_getitd.local.conf (or point PROFILE_CONFIG at your copy) and edit.
+# $repo_dir is the repository root; $dataset is the profiler's optional --dataset value.
+dataset_dir="$repo_dir/test"
+forward_filename="test_R1.fastq"
+reverse_filename="test_R2.fastq"
+annotation="$repo_dir/anno/amplicon_kayser.tsv"
+reference="$repo_dir/anno/amplicon.txt"
+sample_id="test"
+# getITD options, one flag per line. The profiler sets -reference, -anno and -nkern.
+# Other options keep getITD's amplicon defaults (primer filter on, reads seen at least twice).
+getitd_args=(
+    -library_type amplicon              # reads anchored at primers
+    -log_alignment_progress True        # per-read START/DONE records
+)

@@ -6,7 +6,8 @@ set -euo pipefail
 repo_dir="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
-    printf 'Usage: %s --dataset {1pct_flt3_filtered|full_size_flt3_filtered} [--mode {baseline|scalene}] [--run-name NAME]\n' "$0"
+    printf 'Usage: %s [--dataset NAME] [--mode {baseline|scalene}] [--run-name NAME]\n' "$0"
+    printf 'FASTQs are read from dataset_dir in the config, else from test/data/NAME.\n'
 }
 
 dataset=""
@@ -58,9 +59,8 @@ while (($#)); do
     esac
 done
 
-if [[ -z "$dataset" ]]; then
-    printf 'Choose an input dataset with --dataset\n' >&2
-    usage >&2
+if [[ -n "$dataset" && ( "$dataset" == "." || "$dataset" == ".." || "$dataset" == */* ) ]]; then
+    printf 'Dataset must be a single directory name, not a path: %s\n' "$dataset" >&2
     exit 2
 fi
 
@@ -69,24 +69,15 @@ if [[ -n "$run_name" && ( "$run_name" == "." || "$run_name" == ".." || "$run_nam
     exit 2
 fi
 
-case "$dataset" in
-    1pct_flt3_filtered|full_size_flt3_filtered)
-        dataset_dir="$repo_dir/test/data/$dataset"
-        ;;
-    *)
-        printf 'Unknown dataset: %s\n' "$dataset" >&2
-        usage >&2
-        exit 2
-        ;;
-esac
-
 # Keep sample-specific inputs in a local, ignored configuration file.
 config_file="${PROFILE_CONFIG:-$repo_dir/profile_getitd.local.conf}"
 if [[ ! -r "$config_file" ]]; then
     printf 'Cannot read profiling config: %s\n' "$config_file" >&2
-    printf 'Copy profile_getitd.local.conf.example to profile_getitd.local.conf and edit it.\n' >&2
+    printf 'Copy profile_getitd.hybrid.conf.example or profile_getitd.amplicon.conf.example\n' >&2
+    printf 'to profile_getitd.local.conf and edit it, or set PROFILE_CONFIG to your config.\n' >&2
     exit 2
 fi
+# The config may use $repo_dir and $dataset, e.g. to set dataset_dir.
 # shellcheck source=/dev/null
 source "$config_file"
 for setting in forward_filename reverse_filename annotation sample_id; do
@@ -95,6 +86,22 @@ for setting in forward_filename reverse_filename annotation sample_id; do
         exit 2
     fi
 done
+
+# Configs without dataset_dir read FASTQs from test/data/<--dataset>.
+if [[ -z "${dataset_dir:-}" ]]; then
+    if [[ -z "$dataset" ]]; then
+        printf 'Choose an input dataset with --dataset or set dataset_dir in %s\n' "$config_file" >&2
+        usage >&2
+        exit 2
+    fi
+    dataset_dir="$repo_dir/test/data/$dataset"
+fi
+if [[ ! -d "$dataset_dir" ]]; then
+    printf 'Dataset directory not found: %s\n' "$dataset_dir" >&2
+    exit 2
+fi
+# Name runs after the dataset directory when --dataset is not given.
+dataset="${dataset:-$(basename "$dataset_dir")}"
 
 # getITD analysis options, written as getITD flags. Configs without a
 # getitd_args array keep the previous profiling defaults.
