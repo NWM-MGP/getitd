@@ -1649,6 +1649,33 @@ def read_annotation(filename):
         print("\nAnnotation file was not provided or cannot be accessed!\n")
         return None
 
+def check_annotation_matches_reference(anno, ref):
+    """
+    Check that an annotation was built for the given reference sequence.
+
+    The annotation must have one row per reference bp plus two extra rows
+    beyond the reference's 3' end (insertion coordinates can reach
+    len(ref) + 2), numbered consecutively from 1 in column "amplicon_bp".
+    This is the layout produced by anno/make_getitd_anno.py.
+
+    Args:
+        anno (pd.DataFrame): Annotation with column "amplicon_bp".
+        ref (str): WT reference sequence.
+
+    Raises:
+        ValueError if the annotation does not match the reference.
+    """
+    expected = list(range(1, len(ref) + 3))
+    if "amplicon_bp" not in anno.columns:
+        raise ValueError("Annotation has no 'amplicon_bp' column")
+    if anno["amplicon_bp"].tolist() != expected:
+        raise ValueError(
+            "Annotation does not match the reference: expected 'amplicon_bp' to run "
+            "consecutively from 1 to {} (reference length {} + 2), but found {} rows "
+            "spanning {} to {}. Check that -reference and -anno belong together.".format(
+                len(ref) + 2, len(ref), len(anno),
+                anno["amplicon_bp"].min(), anno["amplicon_bp"].max()))
+
 def get_domains(anno):
     """
     Extract start and stop coordinates of annotated domains.
@@ -2245,12 +2272,14 @@ def main(config):
         if config[file_]:
             config[file_] = make_file_path_absolute(config[file_])
 
+    config["REF"] = read_reference(config["REF_FILE"]).upper()
     config["ANNO"] = read_annotation(config["ANNO_FILE"])
+    if config["ANNO"] is not None:
+        check_annotation_matches_reference(config["ANNO"], config["REF"])
     config["DOMAINS"] = get_domains(config["ANNO"])
     config["LIBRARY_TYPE"] = config.get("LIBRARY_TYPE", "amplicon")
     if config["LIBRARY_TYPE"] == "hybrid":
         config["TARGET_WINDOW"] = get_target_window(config["ANNO"])
-    config["REF"] = read_reference(config["REF_FILE"]).upper()
     config["COST_ALIGNED"] = {(c1, c2): get_alignment_score(c1, c2, config) for c1, c2 in itertools.product(["A","T","G","C","Z","N"], repeat=2)}
 
 

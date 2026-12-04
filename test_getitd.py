@@ -1436,3 +1436,24 @@ def test_filter_inserts_outside_target_exons_14_15():
     inserts = [getitd.Insert(seq="AAAAAA", start=start, end=start + 5, counts=1) for start in starts]
     kept = getitd.filter_inserts_outside_target(inserts, {"TARGET_WINDOW": (first, last)})
     assert [insert.start for insert in kept] == [3, 4, 6, 9]
+
+
+def test_check_annotation_matches_reference():
+    """
+    The bundled reference (329 bp) and annotation (331 rows: 1 bp per reference base + 2)
+    belong together. Any reference of a different length, or an annotation whose amplicon_bp
+    is offset or has gaps, is rejected.
+    """
+    ref = getitd.read_reference("./anno/amplicon.txt").upper()
+    anno = getitd.read_annotation("./anno/amplicon_kayser.tsv")
+    getitd.check_annotation_matches_reference(anno, ref)
+
+    mismatched = [
+        (anno, ref[:-1]),
+        (anno, ref + "A"),
+        (anno.assign(amplicon_bp=anno["amplicon_bp"] + 1), ref),
+        (anno.drop(index=100), ref),
+    ]
+    for bad_anno, bad_ref in mismatched:
+        with pytest.raises(ValueError, match="does not match the reference"):
+            getitd.check_annotation_matches_reference(bad_anno, bad_ref)
