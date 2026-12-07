@@ -15,6 +15,7 @@ import decimal as dc
 dc.getcontext().prec = 5
 import pprint
 import os
+import sys
 import copy
 import gzip
 
@@ -1978,6 +1979,45 @@ def str_to_bool(string):
     else:
         raise argparse.ArgumentTypeError('Boolean value (True or False) expected.')
 
+# Defaults of options whose appropriate value depends on -library_type
+LIBRARY_TYPE_DEFAULTS = {
+    "amplicon": {"require_indel_free_primers": True, "infer_sense_from_alignment": False, "min_read_copies": 2},
+    "hybrid": {"require_indel_free_primers": False, "infer_sense_from_alignment": True, "min_read_copies": 1},
+}
+# Overriding amplicon defaults is routine (e.g. trimmed primers), but hybrid capture
+# needs these values: report the ones filled in and warn about overrides
+LIBRARY_TYPES_REQUIRING_DEFAULTS = {"hybrid"}
+
+def apply_library_type_defaults(cmd_args):
+    """
+    Fill in options left unset on the command line with the defaults for
+    the selected -library_type. Explicitly set options are kept. For library
+    types in LIBRARY_TYPES_REQUIRING_DEFAULTS (hybrid capture), the filled-in
+    values are reported and a warning is printed for each explicitly set
+    option that differs from the expected value.
+
+    Args:
+        cmd_args (argparse.Namespace): Parsed command line arguments, where
+                unset library-type-dependent options are None.
+
+    Returns:
+        cmd_args with all library-type-dependent options set.
+    """
+    library_type = cmd_args.library_type
+    report = library_type in LIBRARY_TYPES_REQUIRING_DEFAULTS
+    filled_in = []
+    for option, default in LIBRARY_TYPE_DEFAULTS[library_type].items():
+        value = getattr(cmd_args, option)
+        if value is None:
+            setattr(cmd_args, option, default)
+            filled_in.append(f"-{option} {default}")
+        elif value != default and report:
+            print(f"WARNING: -{option} {value} was given, but -library_type {library_type} "
+                  f"expects -{option} {default}. Using {value}.", file=sys.stderr)
+    if report and filled_in:
+        print(f"-library_type {library_type}: using {', '.join(filled_in)}")
+    return cmd_args
+
 def parse_config_from_cmdline(config):
     """
     Get analysis parameters from commandline.
@@ -1996,13 +2036,13 @@ def parse_config_from_cmdline(config):
     parser.add_argument("-anno", help="WT amplicon sequence annotation (default ./anno/amplicon_kayser.tsv)", default="./anno/amplicon_kayser.tsv", type=str)
     parser.add_argument("-forward_primer", help="Forward primer gene-specific sequence(s) as present at the 5' end of supplied forward reads. Separate by space when supplying more than one (default GCAATTTAGGTATGAAAGCCAGCTAC)", default=["GCAATTTAGGTATGAAAGCCAGCTAC"], type=str, nargs="+")
     parser.add_argument("-reverse_primer", help="Reverse primer gene-specific sequence(s) as present at the 5' end of supplied reverse reads. Separate by space when supplying more than one (default CTTTCAGCATTTTGACGGCAACC)", default=["CTTTCAGCATTTTGACGGCAACC"], type=str, nargs="+")
-    parser.add_argument("-require_indel_free_primers", help="If True, discard i) reads containing insertions or deletions within the primer sequence and ii) reads not containing any primer sequence. Set to False if these have been trimmed (default True)", default=True, type=str_to_bool)
+    parser.add_argument("-require_indel_free_primers", help="If True, discard i) reads containing insertions or deletions within the primer sequence and ii) reads not containing any primer sequence. Set to False if these have been trimmed (default True; False for -library_type hybrid)", default=None, type=str_to_bool)
     parser.add_argument("-forward_adapter", help="Sequencing adapter of the forward reads' primer as (potentially) present at the 5' end of the supplied forward reads, 5' of the gene-specific primer sequence (default TCGTCGGCAGCGTCAGATGTGTATAAGAGACAGA)", default="TCGTCGGCAGCGTCAGATGTGTATAAGAGACAGA", type=str)
     parser.add_argument("-reverse_adapter", help="Sequencing adapter of the reverse reads' primer as (potentially) present at the 5' end of the supplied reverse reads, 5' of the gene-specific primer sequence (default GTCTCGTGGGCTCGGAGATGTGTATAAGAGACAGA)", default="GTCTCGTGGGCTCGGAGATGTGTATAAGAGACAGA", type=str)
     parser.add_argument("-plot_coverage", help="If True, plot read coverage across the reference to 'coverage.png' in the respective output folder (default False)", default=False, type=str_to_bool)
     parser.add_argument("-technology", help="Sequencing technology used, options are '454' or 'Illumina' (default). '454' sets -infer_sense_from_alignment to True and -min_read_copies to 1, regardless of the respective command line options used; 'Illumina' will instead use these command line options or their respective defaults.", default="Illumina", type=str, choices=['Illumina', '454'])
-    parser.add_argument("-infer_sense_from_alignment", help="If True, infer each read's sense by aligning it as a forward and reverse read and keeping the better alignment (default False).", default=False, type=str_to_bool)
-    parser.add_argument("-library_type", help="Library preparation used, options are 'amplicon' (default) or 'hybrid' (hybrid capture). 'hybrid' allows trailing insertions at either end of any read, calculates coverage and VAF from all reads regardless of sense and removes insertions outside FLT3 exons 14-15 (requires -anno).", default="amplicon", type=str, choices=['amplicon', 'hybrid'])
+    parser.add_argument("-infer_sense_from_alignment", help="If True, infer each read's sense by aligning it as a forward and reverse read and keeping the better alignment (default False; True for -library_type hybrid).", default=None, type=str_to_bool)
+    parser.add_argument("-library_type", help="Library preparation used, options are 'amplicon' (default) or 'hybrid' (hybrid capture). 'hybrid' allows trailing insertions at either end of any read, calculates coverage and VAF from all reads regardless of sense and removes insertions outside FLT3 exons 14-15 (requires -anno). 'hybrid' also changes the defaults of -require_indel_free_primers to False, -infer_sense_from_alignment to True and -min_read_copies to 1, and warns if these are set to other values.", default="amplicon", type=str, choices=['amplicon', 'hybrid'])
     parser.add_argument(
         "-log_alignment_progress",
         help="If True, append per-read alignment start/completion events to alignment-progress.tsv (default False).",
@@ -2019,12 +2059,12 @@ def parse_config_from_cmdline(config):
     parser.add_argument('-minscore_alignments', help="fraction of max possible alignment score required for a read to pass when aligning reads to amplicon reference (default 0.4)", default="0.4", type=float)
     parser.add_argument("-min_bqs", help="minimum average base quality score (BQS) required by each read (default 30)", type=int, default=30)
     parser.add_argument('-min_read_length', help="minimum read length in bp required after N-trimming (default 100)", default="100", type=int)
-    parser.add_argument('-min_read_copies', help="minimum number of copies of each read required for processing (1 to turn filter off, 2 (default) to discard unique reads)", default="2", type=int)
+    parser.add_argument('-min_read_copies', help="minimum number of copies of each read required for processing (1 to turn filter off, 2 (default) to discard unique reads; default 1 for -library_type hybrid)", default=None, type=int)
     parser.add_argument('-min_insert_seq_length', help="minimum number of insert basepairs which must be sequenced of each insert for it to be considered by getITD. For non-trailing ITDs, this is the minimum insert length; for trailing ITDs, it is the minimum number of bp of a potentially longer ITD which have to be sequenced (default 6).", default="6", type=int)
     parser.add_argument('-filter_ins_unique_reads', help="minimum number of unique reads required to support an insertion for it to be considered 'high confidence' (default 2)", default="2", type=int)
     parser.add_argument('-filter_ins_total_reads', help="minimum number of total reads required to support an insertion for it to be considered 'high confidence' (default 1)", default="1", type=int)
     parser.add_argument('-filter_ins_vaf', help="minimum variant allele frequency (VAF) required for an insertion to be considered 'high confidence' (default 0.006)", default="0.006", type=float)
-    cmd_args = parser.parse_args()
+    cmd_args = apply_library_type_defaults(parser.parse_args())
 
     config["R1"] = cmd_args.fastq1
     config["R2"] = cmd_args.fastq2
