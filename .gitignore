@@ -3,3 +3,10 @@ out_needle
 *avinput*
 test*
 profile_getitd.local.conf
+profile_getitd.*.local.conf
+.venv-profile
+profiles
+__pycache__/*
+__pycache__
+.vscode
+nm_test_data
