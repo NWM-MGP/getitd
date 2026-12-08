@@ -1457,3 +1457,51 @@ def test_check_annotation_matches_reference():
     for bad_anno, bad_ref in mismatched:
         with pytest.raises(ValueError, match="does not match the reference"):
             getitd.check_annotation_matches_reference(bad_anno, bad_ref)
+
+
+def parse_cmdline(*args):
+    with patch("sys.argv", ["getitd.py", "sample", "R1.fastq", *args]):
+        return getitd.parse_config_from_cmdline({})
+
+
+def library_type_settings(config):
+    return (config["REQUIRE_INDEL_FREE_PRIMERS"], config["INFER_SENSE_FROM_ALIGNMENT"], config["MIN_READ_COPIES"])
+
+
+def test_library_type_defaults_when_options_not_given(capsys):
+    """
+    Unset primer, sense and read-copy options default per library type:
+    amplicon keeps the original defaults silently, hybrid switches all three and
+    reports them. No warnings.
+    """
+    assert library_type_settings(parse_cmdline()) == (True, False, 2)
+    assert capsys.readouterr() == ("", "")
+
+    assert library_type_settings(parse_cmdline("-library_type", "hybrid")) == (False, True, 1)
+    out, err = capsys.readouterr()
+    assert out == ("-library_type hybrid: using -require_indel_free_primers False, "
+                   "-infer_sense_from_alignment True, -min_read_copies 1\n")
+    assert err == ""
+
+
+def test_hybrid_warns_but_keeps_conflicting_options(capsys):
+    """
+    Explicit values are always used. For hybrid, each value that differs from the
+    hybrid default is reported; matching values and amplicon overrides are not.
+    Only options left unset are listed as filled in, and nothing is listed if all are set.
+    """
+    config = parse_cmdline("-library_type", "hybrid", "-min_read_copies", "2",
+                           "-require_indel_free_primers", "True")
+    assert library_type_settings(config) == (True, True, 2)
+    out, err = capsys.readouterr()
+    assert "-min_read_copies 2 was given" in err
+    assert "-require_indel_free_primers True was given" in err
+    assert out == "-library_type hybrid: using -infer_sense_from_alignment True\n"
+
+    parse_cmdline("-library_type", "hybrid", "-min_read_copies", "1",
+                  "-require_indel_free_primers", "False", "-infer_sense_from_alignment", "True")
+    assert capsys.readouterr() == ("", "")
+
+    config = parse_cmdline("-min_read_copies", "1", "-infer_sense_from_alignment", "True")
+    assert library_type_settings(config) == (True, True, 1)
+    assert capsys.readouterr() == ("", "")
