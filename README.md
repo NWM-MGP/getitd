@@ -133,19 +133,30 @@ The launcher uses the bundled reference and annotation by default. Pass
 
 ## Profiling
 
-The repository-specific profiling script selects one of its two FLT3-filtered
-datasets and writes results under `test/output/profiles/`:
+The repository-specific profiling script runs getITD on local data and writes
+results under `test/output/profiles/`:
 
 ```bash
 ./profile_getitd.sh --dataset full_size_flt3_filtered --mode baseline --run-name full-size-baseline
 ```
 
-Use `1pct_flt3_filtered` for the downsampled dataset. The default mode is
-`scalene`; `baseline` runs without Scalene instrumentation. Before running the
-script, copy `profile_getitd.local.conf.example` to
-`profile_getitd.local.conf` and set the input filenames, annotation path, and
-sample ID in that local configuration. The config file is ignored by Git. The
-script uses the local `.venv-profile` environment.
+The default mode is `scalene`; `baseline` runs without Scalene instrumentation.
+Before running the script, copy one of the example configurations to
+`profile_getitd.local.conf` and edit it:
+
+- `profile_getitd.hybrid.conf.example` for hybrid capture data. Set the FASTQ
+  directory (`dataset_dir`), input filenames, annotation and reference paths,
+  and sample ID. If `dataset_dir` is removed, FASTQ files are read from
+  `test/data/<--dataset>`, e.g. `1pct_flt3_filtered` or `full_size_flt3_filtered`.
+- `profile_getitd.amplicon.conf.example` for amplicon data. It is set up for the
+  README example reads in `test/` and needs no `--dataset`.
+
+To keep several configurations, name them e.g. `profile_getitd.hybrid.local.conf`
+and select one with `PROFILE_CONFIG=profile_getitd.hybrid.local.conf ./profile_getitd.sh ...`.
+When a configuration sets `dataset_dir`, `--dataset` is optional and only names
+the run; the configuration can use `$repo_dir` (the repository root) and
+`$dataset` (the `--dataset` value) in its paths. Local configurations are ignored
+by Git. The script uses the local `.venv-profile` environment.
 
 ## getITD core program
 ### Input
@@ -169,15 +180,16 @@ Many optional parameters are available to customize the analysis:
 | Parameter | Description |
 | --- | --- |
 | `-reference X` | Path and filename of the reference to align to. This file should contain a single line of text, namely the WT sequence of the amplicon that was processed. getITD aligns all reads to this reference and detects insertions and ITDs relative to it. Default: _./anno/amplicon.txt_. |
-| `-anno X` | Path and filename of the annotation file used to retrieve chromosomal, transcriptomic and proteomic coordinates and domains for each insertion and ITD identified by getITD. Columns should be tab-separated with header _amplicon_bp_, _region_, _chr_bp_, _transcript_bp_, _protein_as_. Default: _./anno/amplicon_kayser.tsv_. |
+| `-anno X` | Path and filename of the annotation file used to retrieve chromosomal, transcriptomic and proteomic coordinates and domains for each insertion and ITD identified by getITD. Columns should be tab-separated with header _amplicon_bp_, _region_, _chr_bp_, _transcript_bp_, _protein_as_. The annotation must match the reference: _amplicon_bp_ must run consecutively from 1 to the reference length + 2, otherwise getITD stops with an error. Default: _./anno/amplicon_kayser.tsv_. |
 | `-forward_primer X` | Gene-specific sequence(s) of the forward primer(s) used to generate the sequenced amplicon. The sequence should be identical to the 5' end of supplied forward reads. When sequencing a pool of multiple amplicons, provide information on all primer pairs used. Separate individual sequences by space. If this is the last optional parameter used, pass also " -- " to signal that what follows are not more primer sequences. Default: _GCAATTTAGGTATGAAAGCCAGCTAC_. |
 | `-reverse_primer X` | Gene-specific sequence(s) of the reverse primer(s) used. This sequence should be identical to the 5' end of supplied reverse reads. When sequencing a pool of multiple amplicons, provide information on all primer pairs used. Separate individual sequences by space. If this is the last optional parameter used, pass also " -- " to signal that what follows are not more primer sequences. Default: _CTTTCAGCATTTTGACGGCAACC_. |
-| `-require_indel_free_primers X` | If True, discard reads containing insertions or deletions within the primer sequence, as these indicate low sequence fidelity. Note that, if set to _True_, this also filters reads not containing any primer sequence at all, so this must be set to _False_ in case primers have been trimmed. Note that adapters but not primers should be trimmed. Default: _True_. |
+| `-require_indel_free_primers X` | If True, discard reads containing insertions or deletions within the primer sequence, as these indicate low sequence fidelity. Note that, if set to _True_, this also filters reads not containing any primer sequence at all, so this must be set to _False_ in case primers have been trimmed. Note that adapters but not primers should be trimmed. Default: _True_ (_False_ for `-library_type hybrid`). |
 | `-forward_adapter X` | Sequencing adapter of the forward reads' primer as (potentially) present at the 5' end of the supplied forward reads, 5' of the gene-specific primer sequence. Default: _TCGTCGGCAGCGTCAGATGTGTATAAGAGACAGA_. |
 | `-reverse_adapter X` | Sequencing adapter of the reverse reads' primer as (potentially) present at the 5' end of the supplied reverse reads, 5' of the gene-specific primer sequence. Default: _GTCTCGTGGGCTCGGAGATGTGTATAAGAGACAGA_. |
 | `-plot_coverage X` | If True, plot coverage distribution across the reference to a png file. Default: False. |
 | `-technology X` | Sequencing technology used, options are _454_ and _Illumina_. Currently this has no effect for Illumina data. For 454 data, -infer_sense_from_alignment is set to True and -min_read_copies is set to 1, command line options passed to these parameters are then ignored. Default: _Illumina_. |
-| `-infer_sense_from_alignment X` | If True, infer each read's sense from alignment by aligning both its actual sequence as well as its reverse-complement and keeping whichever achieves the higher mapping score to the reference. If False, infer each read's sense from the file of origin (R1 vs R2 FASTQ). Default: False. |
+| `-infer_sense_from_alignment X` | If True, infer each read's sense from alignment by aligning both its actual sequence as well as its reverse-complement and keeping whichever achieves the higher mapping score to the reference. If False, infer each read's sense from the file of origin (R1 vs R2 FASTQ). Default: False (True for `-library_type hybrid`). |
+| `-library_type X` | Library preparation used, options are _amplicon_ and _hybrid_ (hybrid capture). For _hybrid_, reads are not anchored at primers, so trailing insertions are detected at either end of any read, coverage and VAF are calculated from all reads regardless of sense, and insertions outside FLT3 exons 14-15 (e.g. within reference padding) are removed. _hybrid_ requires an annotation (`-anno`) with _exon14_ / _exon15_ regions, such as one generated by _anno/make_getitd_anno.py_. _hybrid_ also changes the defaults of `-require_indel_free_primers` to _False_, `-infer_sense_from_alignment` to _True_ and `-min_read_copies` to _1_ and prints which of these it filled in; if any of these is explicitly set to a different value, that value is used and a warning is printed. Default: _amplicon_. |
 | `-nkern X` | The number of cores to use for parallel tasks. Set to 1 to disable parallelization. Default: _12_. |
 | `-gap_open X` | Alignment cost of a gap opening. Default: _-36_ |
 | `-gap_extend X` | Alignment cost of a gap extension. Default: _-0.5_ |
@@ -188,7 +200,7 @@ Many optional parameters are available to customize the analysis:
 | `-min_bqs X` | Minimum average base quality score (BQS) required by each read. Reads that do not pass this filter are discarded to eliminate sequences likely to contain sequencing errors. Default: _30_. |
 | `-min_insert_seq_length X` | Minimum number of sequenced insert bases required for getITD to call an insertion / ITD. Default: _6_. Increase to _9_ or higher to avoid false positives in lower quality samples. |
 | `-min_read_length X` | Minimum read length required by each read. This filter is applied after trailing _N_ bases are trimmed at both the 5' and 3' end. Reads that do not pass this filter are discarded. Default: _100_. |
-| `-min_read_copies X` | Minimum number of copies of each read required for processing. When set to _2_, all unique read sequences are discarded, based on the assumption that _true_ and _clinically relevant_ sequences will be present at least twice. Disable this filter, by setting it to _1_, when not all reads have the same length as it will otherwise incorrectly discard the majority of input reads. Default: _2_. |
+| `-min_read_copies X` | Minimum number of copies of each read required for processing. When set to _2_, all unique read sequences are discarded, based on the assumption that _true_ and _clinically relevant_ sequences will be present at least twice. Disable this filter, by setting it to _1_, when not all reads have the same length as it will otherwise incorrectly discard the majority of input reads. Default: _2_ (_1_ for `-library_type hybrid`). |
 | `-filter_ins_unique_reads X` | Minimum number of unique supporting reads required for an insertion / ITD to be considered _high confidence_. Disable this filter by setting it to _1_. Default: _2_. |
 | `-filter_ins_total_reads X` | Minimum number of total supporting reads required for an insertion / ITD to be considered _high confidence_. Default: _1_ (disabled). |
 | `-filter_ins_vaf X` | Minimum variant allele frequency (VAF), in percent, required for an insertion / ITD to be considered _high confidence_. Default: _0.006_. Set to _0.2_ for data multiplexed using single-unique barcodes. |
@@ -214,6 +226,7 @@ usage: getitd.py [-h] [-reference REFERENCE] [-anno ANNO]
                  [-reverse_adapter REVERSE_ADAPTER]
                  [-plot_coverage PLOT_COVERAGE] [-technology {Illumina,454}]
                  [-infer_sense_from_alignment INFER_SENSE_FROM_ALIGNMENT]
+                 [-library_type {amplicon,hybrid}]
                  [-nkern NKERN] [-gap_open GAP_OPEN] [-gap_extend GAP_EXTEND]
                  [-match MATCH] [-mismatch MISMATCH]
                  [-max_trailing_bp MAX_TRAILING_BP]
@@ -252,7 +265,8 @@ optional arguments:
                         If True, discard i) reads containing insertions or
                         deletions within the primer sequence and ii) reads not
                         containing any primer sequence. Set to False if these
-                        have been trimmed (default True)
+                        have been trimmed (default True; False for
+                        -library_type hybrid)
   -forward_adapter FORWARD_ADAPTER
                         Sequencing adapter of the forward reads' primer as
                         (potentially) present at the 5' end of the supplied
@@ -278,7 +292,19 @@ optional arguments:
   -infer_sense_from_alignment INFER_SENSE_FROM_ALIGNMENT
                         If True, infer each read's sense by aligning it as a
                         forward and reverse read and keeping the better
-                        alignment (default False).
+                        alignment (default False; True for -library_type
+                        hybrid).
+  -library_type {amplicon,hybrid}
+                        Library preparation used, options are 'amplicon'
+                        (default) or 'hybrid' (hybrid capture). 'hybrid'
+                        allows trailing insertions at either end of any read,
+                        calculates coverage and VAF from all reads regardless
+                        of sense and removes insertions outside FLT3 exons
+                        14-15 (requires -anno). 'hybrid' also changes the
+                        defaults of -require_indel_free_primers to False,
+                        -infer_sense_from_alignment to True and
+                        -min_read_copies to 1, and warns if these are set to
+                        other values.
   -nkern NKERN          number of cores to use for parallel tasks (default 12)
   -gap_open GAP_OPEN    alignment cost of gap opening (default -36)
   -gap_extend GAP_EXTEND
@@ -307,7 +333,8 @@ optional arguments:
   -min_read_copies MIN_READ_COPIES
                         minimum number of copies of each read required for
                         processing (1 to turn filter off, 2 (default) to
-                        discard unique reads)
+                        discard unique reads; default 1 for -library_type
+                        hybrid)
   -min_insert_seq_length MIN_INSERT_SEQ_LENGTH
                         minimum number of insert basepairs which must be
                         sequenced of each insert for it to be considered by

@@ -6,7 +6,8 @@ set -euo pipefail
 repo_dir="$(cd "$(dirname "$0")" && pwd)"
 
 usage() {
-    printf 'Usage: %s --dataset {1pct_flt3_filtered|full_size_flt3_filtered} [--mode {baseline|scalene}] [--run-name NAME]\n' "$0"
+    printf 'Usage: %s [--dataset NAME] [--mode {baseline|scalene}] [--run-name NAME]\n' "$0"
+    printf 'FASTQs are read from dataset_dir in the config, else from test/data/NAME.\n'
 }
 
 dataset=""
@@ -58,9 +59,8 @@ while (($#)); do
     esac
 done
 
-if [[ -z "$dataset" ]]; then
-    printf 'Choose an input dataset with --dataset\n' >&2
-    usage >&2
+if [[ -n "$dataset" && ( "$dataset" == "." || "$dataset" == ".." || "$dataset" == */* ) ]]; then
+    printf 'Dataset must be a single directory name, not a path: %s\n' "$dataset" >&2
     exit 2
 fi
 
@@ -69,24 +69,15 @@ if [[ -n "$run_name" && ( "$run_name" == "." || "$run_name" == ".." || "$run_nam
     exit 2
 fi
 
-case "$dataset" in
-    1pct_flt3_filtered|full_size_flt3_filtered)
-        dataset_dir="$repo_dir/test/data/$dataset"
-        ;;
-    *)
-        printf 'Unknown dataset: %s\n' "$dataset" >&2
-        usage >&2
-        exit 2
-        ;;
-esac
-
 # Keep sample-specific inputs in a local, ignored configuration file.
 config_file="${PROFILE_CONFIG:-$repo_dir/profile_getitd.local.conf}"
 if [[ ! -r "$config_file" ]]; then
     printf 'Cannot read profiling config: %s\n' "$config_file" >&2
-    printf 'Copy profile_getitd.local.conf.example to profile_getitd.local.conf and edit it.\n' >&2
+    printf 'Copy profile_getitd.hybrid.conf.example or profile_getitd.amplicon.conf.example\n' >&2
+    printf 'to profile_getitd.local.conf and edit it, or set PROFILE_CONFIG to your config.\n' >&2
     exit 2
 fi
+# The config may use $repo_dir and $dataset, e.g. to set dataset_dir.
 # shellcheck source=/dev/null
 source "$config_file"
 for setting in forward_filename reverse_filename annotation sample_id; do
@@ -96,23 +87,55 @@ for setting in forward_filename reverse_filename annotation sample_id; do
     fi
 done
 
-# Profiling and getITD settings not exposed as command-line options.
+# Configs without dataset_dir read FASTQs from test/data/<--dataset>.
+if [[ -z "${dataset_dir:-}" ]]; then
+    if [[ -z "$dataset" ]]; then
+        printf 'Choose an input dataset with --dataset or set dataset_dir in %s\n' "$config_file" >&2
+        usage >&2
+        exit 2
+    fi
+    dataset_dir="$repo_dir/test/data/$dataset"
+fi
+if [[ ! -d "$dataset_dir" ]]; then
+    printf 'Dataset directory not found: %s\n' "$dataset_dir" >&2
+    exit 2
+fi
+# Name runs after the dataset directory when --dataset is not given.
+dataset="${dataset:-$(basename "$dataset_dir")}"
+
+# getITD analysis options, written as getITD flags. Configs without a
+# getitd_args array keep the previous profiling defaults.
+if ! declare -p getitd_args > /dev/null 2>&1; then
+    getitd_args=(
+        -min_read_copies 1
+        -require_indel_free_primers False
+        -infer_sense_from_alignment True
+        -library_type hybrid
+        -log_alignment_progress True
+    )
+fi
+# The script sets these from its own inputs; duplicates would silently override them.
+for arg in ${getitd_args[@]+"${getitd_args[@]}"}; do
+    case "$arg" in
+        -reference|-anno|-nkern)
+            printf 'Do not set %s in getitd_args; the profiler sets it.\n' "$arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+# Profiling settings not exposed as command-line options.
 python="$repo_dir/.venv-profile/bin/python"
 forward="$dataset_dir/$forward_filename"
 reverse="$dataset_dir/$reverse_filename"
-# Alignment sequence and coordinate annotation are separate inputs.
-reference="$repo_dir/anno/amplicon.txt"
+# Alignment sequence and coordinate annotation are separate inputs; they must
+# describe the same sequence. The config may set reference, else use the amplicon.
+reference="${reference:-$repo_dir/anno/amplicon.txt}"
 results_dir="$repo_dir/test/output/profiles"
 # Set the number of threads for parallel processing.
 workers=8
 # Refresh the JSON capture during long runs; this is not a history of snapshots.
 profile_interval_seconds=60
-# Pipeline settings: retain single-copy reads, allow trimmed primers, infer strand.
-min_read_copies=1
-require_indel_free_primers="False"
-infer_sense_from_alignment="True"
-# Enable diagnostic per-read START/DONE records for this profiling run.
-log_alignment_progress="True"
 # END CONFIGURATION.
 
 # Resolve input paths before changing directories so relative arguments still work.
@@ -156,6 +179,8 @@ cd "$run_dir"
     printf 'mode=%s\n' "$mode"
     printf 'R1=%s\n' "$forward"
     printf 'R2=%s\n' "$reverse"
+    printf 'reference=%s\n' "$reference"
+    printf 'annotation=%s\n' "$annotation"
 } > dataset.txt
 # Use headless plotting and flush Python output promptly into the run log.
 export MPLBACKEND=Agg PYTHONUNBUFFERED=1
@@ -178,9 +203,7 @@ fi
 command+=(
     -reference "$reference"
     -anno "$annotation" -nkern "$workers"
-    -min_read_copies "$min_read_copies" -require_indel_free_primers "$require_indel_free_primers"
-    -infer_sense_from_alignment "$infer_sense_from_alignment"
-    -log_alignment_progress "$log_alignment_progress"
+    ${getitd_args[@]+"${getitd_args[@]}"}
     "$sample_id" "$forward" "$reverse")
 # Save a shell-escaped command that can be inspected or rerun from this directory.
 printf '%q ' "${command[@]}" > command.txt

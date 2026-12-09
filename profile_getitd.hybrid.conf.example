@@ -1,0 +1,20 @@
+# Profiler config for hybrid capture libraries.
+# Copy to profile_getitd.local.conf (or point PROFILE_CONFIG at your copy) and edit.
+# Directory containing the FASTQ files. If omitted, test/data/<--dataset> is used.
+dataset_dir="/path/to/fastq_dir"
+forward_filename="sample_R1.fastq.gz"
+reverse_filename="sample_R2.fastq.gz"
+annotation="/path/to/annotation.tsv"
+# Optional; must match the annotation. Defaults to anno/amplicon.txt.
+# reference="/path/to/reference.txt"
+sample_id="sample"
+# getITD options, one flag per line. The profiler sets -reference, -anno and -nkern.
+getitd_args=(
+    -min_read_copies 1                  # keep single-copy reads
+    -require_indel_free_primers False   # allow trimmed primers
+    -infer_sense_from_alignment True    # infer read strand
+    -library_type hybrid                # unanchored reads, padded reference
+    -max_trailing_bp 3                  # recover trailing ITD reads whose last bases match REF by chance
+    -log_alignment_progress True        # per-read START/DONE records
+    -filter_ins_vaf 0                   # VAF not yet trusted on hybrid capture
+)
